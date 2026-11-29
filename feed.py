@@ -79,6 +79,8 @@ COMPENSATION: {spec['comp_floor']}
 EXCLUDE: {'; '.join(spec['exclusions'])}
 EXCLUDED COMPANIES: {', '.join(spec.get('excluded_companies', [])) or 'none'}
 EXAMPLE TITLES: {', '.join(spec['example_good_titles'])}
+PRIORITY COMPANIES (check these first, not a limit): {', '.join(spec.get('watch_companies', [])) or 'none'}
+ALREADY SEEN (do not return these again): {'; '.join(spec.get('already_seen_roles', [])) or 'none'}
 
 RULES
 - Only roles posted within the last {spec['recency_days']} days and still open.
