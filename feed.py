@@ -267,23 +267,92 @@ THEIRSTACK_URL = "https://api.theirstack.com/v1/jobs/search"
 THEIRSTACK_LIMIT = int(os.environ.get("THEIRSTACK_LIMIT") or 25)
 
 
-def call_theirstack(spec: dict) -> list[dict]:
-    """Real postings from TheirStack's job index (1 credit per job returned).
-    Used only for clients whose spec has "theirstack": true."""
-    titles = spec.get("theirstack_titles") or spec["example_good_titles"]
+_TS_CACHE: dict = {}
+
+
+def _ts_headers() -> dict:
+    return {"Authorization": f"Bearer {os.environ['THEIRSTACK_API_KEY']}",
+            "Content-Type": "application/json"}
+
+
+def _ts_industry_ids(names: list[str]) -> list[int]:
+    """Industry names (LinkedIn taxonomy) -> TheirStack IDs, via the free catalog."""
+    ids = []
+    for name in names:
+        key = ("ind", name.lower())
+        if key not in _TS_CACHE:
+            r = requests.get("https://api.theirstack.com/v0/catalog/industries",
+                             params={"industry": name, "limit": 20}, headers=_ts_headers(), timeout=30)
+            r.raise_for_status()
+            rows = r.json().get("data", [])
+            exact = [x for x in rows if (x.get("industry") or "").lower() == name.lower()]
+            pick = (exact or rows[:1])
+            _TS_CACHE[key] = pick[0]["industry_id"] if pick and "industry_id" in pick[0] else None
+            if _TS_CACHE[key] is None:
+                print(f"  theirstack: no industry match for '{name}'", file=sys.stderr)
+        if _TS_CACHE[key] is not None:
+            ids.append(_TS_CACHE[key])
+    return sorted(set(ids))
+
+
+def _ts_location_ids(names: list[str]) -> list[int]:
+    """US state names -> TheirStack location IDs (GeoNames ADM1)."""
+    ids = []
+    for name in names:
+        key = ("loc", name.lower())
+        if key not in _TS_CACHE:
+            r = requests.get("https://api.theirstack.com/v0/catalog/locations",
+                             params={"name": name, "country_code": "US", "feature_code": "ADM1", "limit": 5},
+                             headers=_ts_headers(), timeout=30)
+            r.raise_for_status()
+            body = r.json()
+            rows = body.get("data", body) if isinstance(body, dict) else body
+            rows = rows if isinstance(rows, list) else []
+            _TS_CACHE[key] = rows[0].get("id") if rows and isinstance(rows[0], dict) else None
+            if _TS_CACHE[key] is None:
+                print(f"  theirstack: no location match for '{name}'", file=sys.stderr)
+        if _TS_CACHE[key] is not None:
+            ids.append(_TS_CACHE[key])
+    return ids
+
+
+def theirstack_body(spec: dict) -> dict:
+    """Sector + pay floor + seniority, direct employers only. No title include-list:
+    titles are judged later by the Claude run. A short title exclude-list removes
+    obvious noise (engineering, sales, etc.)."""
     body = {
-        "job_title_or": titles,
-        "job_title_not": spec.get("theirstack_title_not", []),
-        "company_name_partial_match_not": spec.get("excluded_companies", []),
         "job_country_code_or": ["US"],
         "posted_at_max_age_days": spec["recency_days"],
         "is_closed": False,
+        "company_type": "direct_employer",
+        "job_seniority_or": spec.get("theirstack_seniority", ["c_level", "staff", "senior"]),
+        "company_name_partial_match_not": spec.get("excluded_companies", []),
         "limit": THEIRSTACK_LIMIT,
         "page": 0,
     }
-    r = requests.post(THEIRSTACK_URL, json=body, timeout=90, headers={
-        "Authorization": f"Bearer {os.environ['THEIRSTACK_API_KEY']}",
-        "Content-Type": "application/json"})
+    if spec.get("theirstack_min_salary"):
+        body["min_salary_usd"] = spec["theirstack_min_salary"]
+    if spec.get("theirstack_title_not"):
+        body["job_title_not"] = spec["theirstack_title_not"]
+    if spec.get("theirstack_industries"):
+        ids = _ts_industry_ids(spec["theirstack_industries"])
+        if ids:
+            body["industry_id_or"] = ids
+    if spec.get("theirstack_states"):
+        ids = _ts_location_ids(spec["theirstack_states"])
+        if ids:
+            body["job_location_or"] = [{"id": i} for i in ids]
+    return body
+
+
+def call_theirstack(spec: dict) -> list[dict]:
+    """Real postings from TheirStack's job index (1 credit per job returned).
+    Used only for clients whose spec has "theirstack": true."""
+    body = theirstack_body(spec)
+    print(f"  theirstack filters: industries={len(body.get('industry_id_or', []))} "
+          f"locations={len(body.get('job_location_or', []))} min_salary={body.get('min_salary_usd')}",
+          file=sys.stderr)
+    r = requests.post(THEIRSTACK_URL, json=body, timeout=90, headers=_ts_headers())
     r.raise_for_status()
     out = []
     for j in r.json().get("data", []):
@@ -516,7 +585,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · not in index' if r.get('index_confirmed') is False else ''}</td></tr>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · model only' if r.get('index_confirmed') is False else ''}</td></tr>"
         for r in payload["roles"][:25]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"
@@ -525,7 +594,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<p style='font-family:Arial'>Automated multi-LLM role feed for <b>{spec['client_name']}</b>. "
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Grok "
-        f"{c['raw_per_model'].get('grok', 0)} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · in TheirStack index {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
+        f"{c['raw_per_model'].get('grok', 0)} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
         f"found by both {c['multi_model']}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
@@ -595,7 +664,7 @@ def run_client(spec: dict) -> dict:
         for r in roles:
             r["index_confirmed"] = "theirstack" in r["source_models"]
             if not r["index_confirmed"]:
-                r["index_note"] = "model lead with no matching TheirStack posting - link may be invented"
+                r["index_note"] = "model lead not among this run's TheirStack results (a small sample) - this alone does not mean the link is wrong"
     for r in roles:
         check_link(r)
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}

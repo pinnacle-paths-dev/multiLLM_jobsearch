@@ -186,7 +186,7 @@ def test_theirstack():
                               "locations": [{"display_name": "Jersey City, NJ"}], "date_posted": "2026-11-25"}]}
 
     os.environ["THEIRSTACK_API_KEY"] = "test"
-    spec = {"recency_days": 14, "example_good_titles": ["Transformation"], "excluded_companies": []}
+    spec = {"recency_days": 14, "excluded_companies": [], "theirstack_min_salary": 250000}
     with mock.patch.object(feed.requests, "post", return_value=R()):
         ts = feed.call_theirstack(spec)
     assert ts[0]["url"].startswith("https://dtcc.wd1"), ts
