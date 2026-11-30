@@ -332,6 +332,10 @@ def theirstack_body(spec: dict) -> dict:
     }
     if spec.get("theirstack_min_salary"):
         body["min_salary_usd"] = spec["theirstack_min_salary"]
+    if spec.get("theirstack_level_titles"):
+        # Level words in the title replace TheirStack's own seniority labels.
+        body["job_title_or"] = spec["theirstack_level_titles"]
+        body.pop("job_seniority_or", None)
     if spec.get("theirstack_title_not"):
         body["job_title_not"] = spec["theirstack_title_not"]
     if spec.get("theirstack_industries"):
