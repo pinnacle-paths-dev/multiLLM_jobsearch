@@ -453,6 +453,15 @@ def excluded(role: dict, spec: dict) -> bool:
 
 
 # ---------------------------------------------------------------- delivery
+def _title_cell(r: dict) -> str:
+    """Title as a clickable link for every live or ATS-confirmed role."""
+    from html import escape
+    t = escape(r.get("title", ""))
+    live = r.get("ats_confirmed") or (r.get("link_status") == "live" and not r.get("link_wrong"))
+    url = r.get("final_url") or r.get("url")
+    return f"<a href='{escape(url, quote=True)}' style='color:#0F1F2E'>{t}</a>" if live and url else t
+
+
 def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
     """Emails the feed as a JSON attachment. The client's Claude scheduled task
     finds it in Gmail by subject and reads the attachment."""
@@ -461,7 +470,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
     subject = f"[Role Feed] {spec['client_id']} {dt.date.today().isoformat()}"
     rows = "".join(
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{r['title']}</td>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}</td></tr>"
         for r in payload["roles"][:25]
