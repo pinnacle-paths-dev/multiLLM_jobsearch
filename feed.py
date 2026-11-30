@@ -262,6 +262,50 @@ def merge(results: dict[str, list[dict]]) -> list[dict]:
     return merged
 
 
+# ---------------------------------------------------------------- TheirStack
+THEIRSTACK_URL = "https://api.theirstack.com/v1/jobs/search"
+THEIRSTACK_LIMIT = int(os.environ.get("THEIRSTACK_LIMIT") or 25)
+
+
+def call_theirstack(spec: dict) -> list[dict]:
+    """Real postings from TheirStack's job index (1 credit per job returned).
+    Used only for clients whose spec has "theirstack": true."""
+    titles = spec.get("theirstack_titles") or spec["example_good_titles"]
+    body = {
+        "job_title_or": titles,
+        "job_title_not": spec.get("theirstack_title_not", []),
+        "company_name_partial_match_not": spec.get("excluded_companies", []),
+        "job_country_code_or": ["US"],
+        "posted_at_max_age_days": spec["recency_days"],
+        "is_closed": False,
+        "limit": THEIRSTACK_LIMIT,
+        "page": 0,
+    }
+    r = requests.post(THEIRSTACK_URL, json=body, timeout=90, headers={
+        "Authorization": f"Bearer {os.environ['THEIRSTACK_API_KEY']}",
+        "Content-Type": "application/json"})
+    r.raise_for_status()
+    out = []
+    for j in r.json().get("data", []):
+        locs = j.get("locations") or []
+        loc = "; ".join(l.get("display_name", "") for l in locs if l.get("display_name"))
+        if j.get("remote"):
+            loc = (loc + " (remote)").strip()
+        lo, hi = j.get("min_annual_salary_usd"), j.get("max_annual_salary_usd")
+        comp = j.get("salary_string") or (f"${lo:,.0f}-${hi:,.0f}" if lo and hi else "")
+        out.append({
+            "title": j.get("job_title", ""),
+            "company": (j.get("company_object") or {}).get("name") or j.get("company", ""),
+            "url": j.get("final_url") or j.get("url") or "",
+            "location": loc,
+            "posted_date": j.get("date_posted", ""),
+            "comp": comp,
+            "why_fit": "",
+            "index_url": j.get("url", ""),
+        })
+    return [o for o in out if o["url"] and o["title"]]
+
+
 # ---------------------------------------------------------------- checks
 def is_aggregator(url: str) -> bool:
     host = urlsplit(url).netloc.lower()
@@ -472,7 +516,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}</td></tr>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · not in index' if r.get('index_confirmed') is False else ''}</td></tr>"
         for r in payload["roles"][:25]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"
@@ -481,7 +525,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<p style='font-family:Arial'>Automated multi-LLM role feed for <b>{spec['client_name']}</b>. "
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Grok "
-        f"{c['raw_per_model'].get('grok', 0)} · Muse {c['raw_per_model'].get('muse', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
+        f"{c['raw_per_model'].get('grok', 0)} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · in TheirStack index {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
         f"found by both {c['multi_model']}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
@@ -537,7 +581,21 @@ def run_client(spec: dict) -> dict:
             errors[name] = err
         print(f"  {name}: {len(results[name])} roles", file=sys.stderr)
 
+    if spec.get("theirstack") and os.environ.get("THEIRSTACK_API_KEY"):
+        try:
+            ts_roles = call_theirstack(spec)
+        except Exception as e:  # noqa: BLE001
+            ts_roles, errors["theirstack"] = [], redact(f"{type(e).__name__}: {e}")[:300]
+        print(f"  theirstack: {len(ts_roles)} roles", file=sys.stderr)
+        # TheirStack first, so its real link becomes each matched role's primary url.
+        results = {"theirstack": ts_roles, **results}
+
     roles = [r for r in merge(results) if not excluded(r, spec)]
+    if "theirstack" in results:
+        for r in roles:
+            r["index_confirmed"] = "theirstack" in r["source_models"]
+            if not r["index_confirmed"]:
+                r["index_note"] = "model lead with no matching TheirStack posting - link may be invented"
     for r in roles:
         check_link(r)
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}
@@ -554,6 +612,7 @@ def run_client(spec: dict) -> dict:
             "after_dedupe": len(roles),
             "live": sum(r["link_status"] == "live" for r in roles),
             "multi_model": sum(r["consensus_count"] > 1 for r in roles),
+            "index_confirmed": sum(bool(r.get("index_confirmed")) for r in roles),
         },
         "note": "Discovery only. Links here are NOT verified on the company site; the Claude run must verify each before it reaches any email.",
         "roles": roles,

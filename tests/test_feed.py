@@ -170,3 +170,33 @@ def test_muse_fallback():
 
 if __name__ == "__main__":
     test_muse_fallback()
+
+
+def test_theirstack():
+    import os
+    from unittest import mock
+    import feed
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return {"data": [{"job_title": "Director, Transformation Office", "company_object": {"name": "DTCC"},
+                              "url": "https://www.linkedin.com/jobs/view/1", "final_url": "https://dtcc.wd1.myworkdayjobs.com/x/job/1",
+                              "locations": [{"display_name": "Jersey City, NJ"}], "date_posted": "2026-11-25"}]}
+
+    os.environ["THEIRSTACK_API_KEY"] = "test"
+    spec = {"recency_days": 14, "example_good_titles": ["Transformation"], "excluded_companies": []}
+    with mock.patch.object(feed.requests, "post", return_value=R()):
+        ts = feed.call_theirstack(spec)
+    assert ts[0]["url"].startswith("https://dtcc.wd1"), ts
+    merged = feed.merge({"theirstack": ts, "grok": [
+        {"title": "Director Transformation Office", "company": "DTCC", "url": "https://dtcc.com/made-up"}]})
+    assert len(merged) == 1 and merged[0]["source_models"] == ["theirstack", "grok"]
+    assert merged[0]["url"].startswith("https://dtcc.wd1")
+    del os.environ["THEIRSTACK_API_KEY"]
+    print("theirstack ok")
+
+
+if __name__ == "__main__":
+    test_theirstack()

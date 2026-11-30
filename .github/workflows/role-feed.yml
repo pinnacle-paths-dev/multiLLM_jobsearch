@@ -34,6 +34,8 @@ jobs:
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           MUSE_API_KEY: ${{ secrets.MUSE_API_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          THEIRSTACK_API_KEY: ${{ secrets.THEIRSTACK_API_KEY }}
+          THEIRSTACK_LIMIT: ${{ vars.THEIRSTACK_LIMIT }}
           FEED_EMAIL_FROM: ${{ vars.FEED_EMAIL_FROM }}
           FEED_EMAIL_TO: ${{ vars.FEED_EMAIL_TO }}
           CLIENT_SPECS_JSON: ${{ secrets.CLIENT_SPECS_JSON }}
