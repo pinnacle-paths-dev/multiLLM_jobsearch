@@ -133,7 +133,11 @@ def call_grok(prompt: str) -> str:
     return responses_text(r.json())
 
 
-MODELS = {"gemini": call_gemini, "grok": call_grok}
+MODELS = {"gemini": call_gemini}
+# Grok was switched off on 2026-11-30 (about $25 a run). It comes back only if
+# ENABLE_GROK=1 is set and XAI_API_KEY is present.
+if os.environ.get("ENABLE_GROK") == "1" and os.environ.get("XAI_API_KEY"):
+    MODELS["grok"] = call_grok
 
 
 # ---------------------------------------------------------------- Muse (Meta Model API)
@@ -598,7 +602,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<p style='font-family:Arial'>Automated multi-LLM role feed for <b>{spec['client_name']}</b>. "
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Grok "
-        f"{c['raw_per_model'].get('grok', 0)} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
+        f"{c['raw_per_model'].get('grok', 'off')} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
         f"found by both {c['multi_model']}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
@@ -677,7 +681,7 @@ def run_client(spec: dict) -> dict:
     return {
         "client_id": spec["client_id"],
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "models": {"gemini": GEMINI_MODEL, "grok": GROK_MODEL,
+        "models": {"gemini": GEMINI_MODEL, **({"grok": GROK_MODEL} if "grok" in MODELS else {}),
                    **({"muse": MUSE_MODEL} if "muse" in MODELS else {})},
         "model_errors": errors,
         "counts": {
