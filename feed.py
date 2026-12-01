@@ -234,7 +234,7 @@ def redact(text: str) -> str:
 
 
 # ---------------------------------------------------------------- parsing
-def extract_json_array(text: str) -> list[dict]:
+def extract_json_array(text: str, need=("url", "title")) -> list[dict]:
     text = re.sub(r"```(?:json)?", "", text or "")
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end <= start:
@@ -243,7 +243,7 @@ def extract_json_array(text: str) -> list[dict]:
         data = json.loads(text[start : end + 1])
     except json.JSONDecodeError:
         return []
-    return [d for d in data if isinstance(d, dict) and d.get("url") and d.get("title")]
+    return [d for d in data if isinstance(d, dict) and all(d.get(k) not in (None, "") for k in need)]
 
 
 def normalize_url(url: str) -> str:
@@ -429,6 +429,22 @@ def is_aggregator(url: str) -> bool:
 GREENHOUSE_JOB = re.compile(r"greenhouse\.io/(?:embed/job_app\?for=)?([A-Za-z0-9_-]+)/jobs/(\d+)")
 
 
+RETRY_DELAYS = (3, 8, 20)
+
+
+def http(method: str, url: str, **kw):
+    """requests with a pause-and-retry when a site rate-limits us (HTTP 429/503).
+    Workday in particular throttles requests from GitHub's servers."""
+    delays = RETRY_DELAYS
+    for i in range(len(delays) + 1):
+        r = (requests.get if method == "GET" else requests.post)(url, **kw)
+        if r.status_code not in (429, 503) or i == len(delays):
+            return r
+        wait = str((getattr(r, "headers", None) or {}).get("Retry-After", ""))
+        time.sleep(min(int(wait), 30) if wait.isdigit() else delays[i])
+    return r
+
+
 def wrong_link(role: dict, note: str) -> None:
     """The role may be real but the model gave a bad address. Keep it as a lead
     (status 'unreachable') so the Claude run searches the company's own site."""
@@ -492,7 +508,7 @@ def workday_detail(role: dict, tenant: str, n: str, site: str, path: str) -> boo
     if not path.startswith("job/"):
         path = "job/" + path
     try:
-        r = requests.get(f"{workday_base(tenant, n)}/wday/cxs/{tenant}/{site}/{path}",
+        r = http("GET", f"{workday_base(tenant, n)}/wday/cxs/{tenant}/{site}/{path}",
                          headers={**UA, "Accept": "application/json"}, timeout=25)
     except requests.RequestException:
         return False
@@ -527,7 +543,7 @@ def workday_detail(role: dict, tenant: str, n: str, site: str, path: str) -> boo
 def workday_search(role: dict, tenant: str, n: str, site: str) -> bool:
     """Finds a lead by title on the company's Workday site (for wrong/dead links)."""
     try:
-        r = requests.post(f"{workday_base(tenant, n)}/wday/cxs/{tenant}/{site}/jobs",
+        r = http("POST", f"{workday_base(tenant, n)}/wday/cxs/{tenant}/{site}/jobs",
                           headers={**UA, "Accept": "application/json", "Content-Type": "application/json"},
                           json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": role["title"]},
                           timeout=25)
@@ -666,7 +682,7 @@ def check_link(role: dict) -> None:
 def _check_page(role: dict) -> None:
     """Plain page check for anything without an ATS API."""
     try:
-        r = requests.get(role["url"], headers=UA, timeout=25, allow_redirects=True)
+        r = http("GET", role["url"], headers=UA, timeout=25, allow_redirects=True)
     except requests.RequestException as e:
         role["link_status"], role["link_note"] = "unreachable", type(e).__name__
         return
@@ -728,6 +744,11 @@ def _title_cell(r: dict) -> str:
     return f"<a href='{escape(url, quote=True)}' style='color:#0F1F2E'>{t}</a>" if live and url else t
 
 
+def escape_(t: str) -> str:
+    from html import escape
+    return escape(t or "")
+
+
 def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
     """Emails the feed as a JSON attachment. The client's Claude scheduled task
     finds it in Gmail by subject and reads the attachment."""
@@ -738,7 +759,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link fixed via TheirStack' if r.get('model_url') else ''}</td></tr>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link fixed via TheirStack' if r.get('model_url') else ''}</td></tr>"
         for r in payload["roles"][:40]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"
@@ -748,7 +769,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Claude "
         f"{c['raw_per_model'].get('claude', 'off')} · TheirStack {c['raw_per_model'].get('theirstack', 'off')} · after dedupe {c['after_dedupe']} · "
-        f"<b>verified {c['verified']}</b> · live {c['live']} · found by 2+ sources {c['multi_model']} · TheirStack lookups {c.get('theirstack_lookups', 0)}</p>{errs}"
+        f"<b>verified and on-target {c.get('verified_and_relevant', c['verified'])}</b> · verified {c['verified']} · off-target {c.get('off_target', 0)} · live {c['live']} · found by 2+ sources {c['multi_model']} · TheirStack lookups {c.get('theirstack_lookups', 0)}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
     r = requests.post(
@@ -772,6 +793,59 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
 
 
 # ---------------------------------------------------------------- main
+SCREEN_MODEL = os.environ.get("SCREEN_MODEL") or "claude-haiku-5-5"
+
+
+def relevance_screen(spec: dict, roles: list[dict]) -> str | None:
+    """One cheap Claude call that marks each lead relevant or off-target for the
+    client (sector, function, level). Off-target leads stay in the feed, sorted to
+    the bottom with a reason. Returns an error string, or None."""
+    if not roles or not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    leads = "\n".join(f"{i}. {r.get('company','')} | {r.get('title','')} | {r.get('location','')}"
+                      for i, r in enumerate(roles))
+    prompt = f"""You screen job leads for an executive career coach. Judge each lead ONLY on
+whether the company's sector and the role's function and level fit this candidate.
+Be strict: a well-paid senior role in the wrong sector or the wrong function is off-target.
+Do not judge whether the job exists.
+
+CANDIDATE: {spec['candidate_summary']}
+TARGET FUNCTIONS: {', '.join(spec['target_functions'])}
+SENIORITY: {', '.join(spec['target_seniority'])}
+INDUSTRIES: {', '.join(spec['target_industries'])}
+GEOGRAPHY: {spec['geography']}
+EXCLUDE: {'; '.join(spec['exclusions'])}
+
+LEADS (number. company | title | location):
+{leads}
+
+Reply with only a JSON array, one item per lead:
+[{{"i": number, "relevant": true or false, "reason": "under 10 words"}}]"""
+    try:
+        r = requests.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                     "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            json={"model": SCREEN_MODEL, "max_tokens": 4000,
+                  "messages": [{"role": "user", "content": prompt}]},
+            timeout=120)
+        if r.status_code >= 400:
+            return redact(f"screen HTTP {r.status_code}: {r.text[:200]}")
+        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+        verdicts = extract_json_array(text, need=("i",))
+    except Exception as e:  # noqa: BLE001
+        return redact(f"{type(e).__name__}: {e}")[:300]
+    for v in verdicts:
+        try:
+            i = int(v.get("i"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(roles):
+            roles[i]["relevant"] = bool(v.get("relevant"))
+            roles[i]["relevance_note"] = str(v.get("reason", ""))[:120]
+    return None
+
+
 def run_client(spec: dict) -> dict:
     prompt = build_prompt(spec)
     results, errors = {}, {}
@@ -803,7 +877,10 @@ def run_client(spec: dict) -> dict:
             errors[name] = err
         print(f"  {name}: {len(results[name])} roles", file=sys.stderr)
 
-    if spec.get("theirstack") and os.environ.get("THEIRSTACK_API_KEY"):
+    # TheirStack's sector search was mostly off-target in testing (2026-12-01), so
+    # it only runs if THEIRSTACK_DISCOVERY=1. TheirStack still repairs bad links below.
+    if (spec.get("theirstack") and os.environ.get("THEIRSTACK_API_KEY")
+            and os.environ.get("THEIRSTACK_DISCOVERY") == "1"):
         try:
             ts_roles = call_theirstack(spec)
         except Exception as e:  # noqa: BLE001
@@ -839,8 +916,11 @@ def run_client(spec: dict) -> dict:
             r["link_status"] == "live" and not r.get("link_wrong") and not r["is_aggregator_url"]
             and on_company_system(r) and "title not found" not in r.get("link_note", "")))
         r.setdefault("verified_via", r.get("ats_source") or ("page" if r["verified"] else ""))
+    screen_err = relevance_screen(spec, roles)
+    if screen_err:
+        errors["relevance_screen"] = screen_err
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}
-    roles.sort(key=lambda r: (not r["verified"], status_rank[r["link_status"]], -r["consensus_count"],
+    roles.sort(key=lambda r: (r.get("relevant") is False, not r["verified"], status_rank[r["link_status"]], -r["consensus_count"],
                               r["is_aggregator_url"]))
     return {
         "client_id": spec["client_id"],
@@ -855,6 +935,8 @@ def run_client(spec: dict) -> dict:
             "multi_model": sum(r["consensus_count"] > 1 for r in roles),
             "index_confirmed": sum(bool(r.get("index_confirmed")) for r in roles),
             "verified": sum(r["verified"] for r in roles),
+            "off_target": sum(r.get("relevant") is False for r in roles),
+            "verified_and_relevant": sum(r["verified"] and r.get("relevant") is not False for r in roles),
             "theirstack_lookups": lookups,
         },
         "note": "verified=true means the posting was confirmed open on the company's own hiring system or page (or via TheirStack's real link, then checked). The Claude run still opens each before it reaches any email.",

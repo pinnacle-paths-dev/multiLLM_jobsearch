@@ -55,6 +55,8 @@ jobs:
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           CLAUDE_MAX_SEARCHES: ${{ vars.CLAUDE_MAX_SEARCHES }}
           THEIRSTACK_LIMIT: ${{ vars.THEIRSTACK_LIMIT }}
+          THEIRSTACK_DISCOVERY: ${{ vars.THEIRSTACK_DISCOVERY }}
+          SCREEN_MODEL: ${{ vars.SCREEN_MODEL }}
           FEED_EMAIL_FROM: ${{ vars.FEED_EMAIL_FROM }}
           FEED_EMAIL_TO: ${{ vars.FEED_EMAIL_TO }}
           CLIENT_SPECS_JSON: ${{ secrets.CLIENT_SPECS_JSON }}

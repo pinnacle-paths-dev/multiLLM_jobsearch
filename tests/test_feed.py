@@ -56,6 +56,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -74,6 +75,32 @@ def test_monish_regressions():
         assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
     assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
     print("monish regressions ok")
+
+
+def test_retry_and_screen():
+    import os
+    from unittest import mock
+    import feed
+    feed.RETRY_DELAYS = (0, 0)
+
+    class R:
+        def __init__(self, code, data=None): self.status_code, self._d, self.headers = code, data or {}, {}
+        def json(self): return self._d
+    seq = [R(429), R(200, {"ok": 1})]
+    with mock.patch.object(feed.requests, "get", side_effect=seq):
+        assert feed.http("GET", "https://x").status_code == 200
+
+    os.environ["ANTHROPIC_API_KEY"] = "test"
+    roles = [{"company": "BlackRock", "title": "Director, Aladdin Product", "location": "NY"},
+             {"company": "Deepgram", "title": "Director of Research, TTS", "location": "SF"}]
+    reply = {"content": [{"type": "text", "text": '[{"i":0,"relevant":true,"reason":"asset manager"},{"i":1,"relevant":false,"reason":"wrong sector"}]'}]}
+    spec = {"candidate_summary": "x", "target_functions": ["a"], "target_seniority": ["b"],
+            "target_industries": ["c"], "geography": "d", "exclusions": ["e"]}
+    with mock.patch.object(feed.requests, "post", return_value=R(200, reply)):
+        assert feed.relevance_screen(spec, roles) is None
+    assert roles[0]["relevant"] and roles[1]["relevant"] is False
+    del os.environ["ANTHROPIC_API_KEY"]
+    print("retry + screen ok")
 
 
 if __name__ == "__main__":
@@ -134,6 +161,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -190,6 +218,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -270,6 +299,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -333,6 +363,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -434,6 +465,7 @@ def test_monish_regressions():
 
     class Blocked(Page):
         status_code = 429
+    feed.RETRY_DELAYS = (0,)
     r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
     with mock.patch.object(feed.requests, "get", return_value=Blocked()):
         feed._check_page(r2)
@@ -458,3 +490,5 @@ if __name__ == "__main__":
     test_theirstack()
     test_claude_and_verification()
     test_monish_regressions()
+    test_retry_and_screen()
+
