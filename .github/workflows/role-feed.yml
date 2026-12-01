@@ -2,14 +2,12 @@ name: Multi-LLM role feed
 
 on:
   schedule:
-    # GitHub schedules are best-effort: runs can be delayed or dropped under
-    # load (the first scheduled run, Thu 2026-11-26, never fired). So run twice,
-    # early and off the busy top/quarter-hour minutes:
-    #   09:07 UTC = 4:07am ET (winter) / 5:07am ET (summer)  - main run
-    #   10:37 UTC = 5:37am ET (winter) / 6:37am ET (summer)  - backup
-    # Each client task reads the NEWEST feed email, so a second email is harmless.
-    - cron: "7 9 * * 1,4"
-    - cron: "37 10 * * 1,4"
+    # Backup only. The main run is started at 5:41am ET (Mon/Thu) by a Claude
+    # scheduled task through workflow_dispatch, because GitHub schedules can run
+    # hours late. This backup (11:07 UTC = 6:07am ET winter) only does work if no
+    # run started in the last 3 hours and it is not too late to help the 7:26am
+    # client searches; otherwise it exits without spending API credits.
+    - cron: "7 11 * * 1,4"
   workflow_dispatch:
     inputs:
       clients:
@@ -17,18 +15,38 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   feed:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
+      - name: Skip a late or duplicate backup run
+        id: guard
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hour=$(date -u +%H)
+          if [ "$hour" -ge 12 ]; then echo "late ($hour UTC): skipping"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/${{ github.repository }}/actions/runs?per_page=10" --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }} and .created_at > \"$since\")] | length")
+          if [ "$n" -gt 0 ]; then echo "a run already started in the last 3h: skipping"; echo "skip=1" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != '1'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != '1'
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+        if: steps.guard.outputs.skip != '1'
       - run: python tests/test_feed.py
+        if: steps.guard.outputs.skip != '1'
       - name: Build and upload feeds
+        if: steps.guard.outputs.skip != '1'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
