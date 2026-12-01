@@ -62,7 +62,15 @@ AGGREGATOR_HOSTS = (
     "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "builtin",
     "wellfound.com", "simplyhired.com", "monster.com", "dice.com", "talent.com",
     "jooble", "adzuna", "efinancialcareers", "themuse.com", "lensa.com",
+    "strategicfinancecareers", "technyc.org", "mediabistro", "hotjobs.vet",
+    "diversityjobs", "equest.com", "tealhq.com", "learn4good", "careerbuilder",
 )
+# Hosts of companies' own hiring systems: a live page here counts as verified.
+ATS_HOSTS = ("myworkdayjobs.com", "myworkdaysite.com", "greenhouse.io", "lever.co",
+             "ashbyhq.com", "icims.com", "oraclecloud.com", "successfactors", "eightfold.ai",
+             "smartrecruiters.com", "jobvite.com", "workable.com", "taleo.net",
+             "phenompeople.com", "avature.net", "ultipro.com", "paylocity.com",
+             "bamboohr.com", "rippling.com", "dayforcehcm.com")
 SENIORITY = {"senior", "sr", "director", "vp", "vice", "president", "svp", "evp",
              "head", "of", "the", "and", "&", "global", "lead", "principal", "-", ","}
 
@@ -489,7 +497,12 @@ def workday_detail(role: dict, tenant: str, n: str, site: str, path: str) -> boo
     except requests.RequestException:
         return False
     if r.status_code == 404:
-        return False
+        wrong_link(role, "posting not found on the company's Workday site")
+        if not role.get("_wd_searched"):
+            role["_wd_searched"] = True
+            workday_search(role, tenant, n, site)
+        role.pop("_wd_searched", None)
+        return True
     if r.status_code != 200:
         return False
     info = (r.json() or {}).get("jobPostingInfo") or {}
@@ -579,7 +592,7 @@ def check_ashby(role: dict, slug: str, job_id: str) -> bool:
     return True
 
 
-THEIRSTACK_LOOKUPS = int(os.environ.get("THEIRSTACK_LOOKUPS") or 10)
+THEIRSTACK_LOOKUPS = int(os.environ.get("THEIRSTACK_LOOKUPS") or 20)
 
 
 def theirstack_lookup(role: dict) -> bool:
@@ -608,28 +621,42 @@ def theirstack_lookup(role: dict) -> bool:
     return True
 
 
+def ats_check(role: dict, url: str) -> bool:
+    """Checks a URL against the company's hiring-system API. True if handled."""
+    m = GREENHOUSE_JOB.search(url)
+    if m and check_greenhouse(role, m.group(1), m.group(2)):
+        return True
+    w = WORKDAY_JOB.search(url)
+    if w and workday_detail(role, *w.groups()):
+        return True
+    lv = LEVER_JOB.search(url)
+    if lv and check_lever(role, *lv.groups()):
+        return True
+    ab = ASHBY_JOB.search(url)
+    if ab and check_ashby(role, *ab.groups()):
+        return True
+    return False
+
+
 def check_link(role: dict) -> None:
     """Fills link_status: live | closed | dead | unreachable (incl. wrong links)."""
     role["is_aggregator_url"] = is_aggregator(role["url"])
     role["link_wrong"] = False
     role.setdefault("ats_confirmed", False)
-    m = GREENHOUSE_JOB.search(role["url"])
-    if m and check_greenhouse(role, m.group(1), m.group(2)):
-        return
-    w = WORKDAY_JOB.search(role["url"])
-    if w and workday_detail(role, *w.groups()):
-        return
-    lv = LEVER_JOB.search(role["url"])
-    if lv and check_lever(role, *lv.groups()):
-        return
-    ab = ASHBY_JOB.search(role["url"])
-    if ab and check_ashby(role, *ab.groups()):
+    if ats_check(role, role["url"]):
         return
     _check_page(role)
+    # Model links often redirect (e.g. Gemini's search links) to a Workday or
+    # Greenhouse page. A plain page check can't tell a real Workday posting from
+    # the site's empty shell, so check the landing page with the system's API too.
+    final = role.get("final_url") or ""
+    if final and final != role["url"] and ats_check(role, final):
+        return
     # Bad or aggregator link at a firm whose Workday site we know: look it up by title.
     if role["link_status"] != "live" or role["is_aggregator_url"] or role.get("link_wrong"):
         ck = company_key(role.get("company", ""))
         tenant = next((v for k, v in KNOWN_WORKDAY.items() if k in ck), None)
+        w = WORKDAY_JOB.search(final) or WORKDAY_JOB.search(role["url"])
         if not tenant and w:
             tenant = (w.group(1), w.group(2), w.group(3))
         if tenant:
@@ -654,10 +681,17 @@ def _check_page(role: dict) -> None:
     if ids and not any(i in final for i in ids) and not role["is_aggregator_url"]:
         wrong_link(role, "redirected away from the job's own page")
         return
+    if r.status_code in (401, 403, 405, 429) or r.status_code >= 500:
+        # The site blocked or rate-limited our checker; that says nothing about the job.
+        role["link_status"], role["link_note"] = "unreachable", f"site blocked the check (HTTP {r.status_code})"
+        return
     if r.status_code >= 400:
         role["link_status"], role["link_note"] = "dead", f"HTTP {r.status_code}"
         return
-    body = r.text.lower()[:400_000]
+    # Read only the visible text: career sites keep phrases like "no longer
+    # available" inside their scripts even on open postings.
+    body = re.sub(r"(?is)<(script|style|noscript|template)[^>]*>.*?</\1>", " ", r.text[:600_000])
+    body = re.sub(r"(?s)<[^>]+>", " ", body).lower()
     hit = next((s for s in CLOSED_SIGNALS if s in body), None)
     if hit:
         role["link_status"], role["link_note"] = "closed", f"page says '{hit}'"
@@ -668,6 +702,15 @@ def _check_page(role: dict) -> None:
         role["link_status"], role["link_note"] = "live", "title not found in raw HTML (JS page?) — Claude to verify"
         return
     role["link_status"], role["link_note"] = "live", ""
+
+
+def on_company_system(role: dict) -> bool:
+    """True if the live page is on a hiring system or on the company's own domain."""
+    host = urlsplit(role.get("final_url") or role["url"]).netloc.lower()
+    if any(h in host for h in ATS_HOSTS):
+        return True
+    words = [w for w in company_key(role.get("company", "")).split() if len(w) >= 3]
+    return bool(words) and words[0].replace("&", "") in host.replace("-", "")
 
 
 def excluded(role: dict, spec: dict) -> bool:
@@ -794,7 +837,7 @@ def run_client(spec: dict) -> dict:
     for r in roles:
         r["verified"] = bool(r.get("ats_confirmed") or (
             r["link_status"] == "live" and not r.get("link_wrong") and not r["is_aggregator_url"]
-            and "title not found" not in r.get("link_note", "")))
+            and on_company_system(r) and "title not found" not in r.get("link_note", "")))
         r.setdefault("verified_via", r.get("ats_source") or ("page" if r["verified"] else ""))
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}
     roles.sort(key=lambda r: (not r["verified"], status_rank[r["link_status"]], -r["consensus_count"],

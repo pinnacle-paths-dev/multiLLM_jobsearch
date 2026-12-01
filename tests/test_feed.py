@@ -39,6 +39,43 @@ def test_pipeline():
     assert "Today is" in feed.build_prompt(spec)
     print(json.dumps(out["counts"]), "OK")
 
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
+
+
 if __name__ == "__main__":
     test_pipeline()
 
@@ -80,6 +117,43 @@ def test_link_checks():
         f.requests.get = orig
 
 
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
+
+
 if __name__ == "__main__":
     test_link_checks()
 
@@ -97,6 +171,43 @@ def test_muse_and_redact():
     assert "secretvalue" not in f.redact("Bearer LLM_1234567890_secretvalue failed")
     del os.environ["MUSE_API_KEY"]
     print("muse + redact OK")
+
+
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
 
 
 if __name__ == "__main__":
@@ -142,6 +253,43 @@ def test_workday():
         f.requests.get, f.requests.post = og, op
 
 
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
+
+
 if __name__ == "__main__":
     test_workday()
 
@@ -166,6 +314,43 @@ def test_muse_fallback():
     finally:
         f.requests.post = op
         del os.environ["MUSE_API_KEY"]
+
+
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
 
 
 if __name__ == "__main__":
@@ -232,6 +417,44 @@ def test_claude_and_verification():
     print("claude + verification ok")
 
 
+def test_monish_regressions():
+    """Cases Nirbhay caught by hand on 2026-12-01."""
+    from unittest import mock
+    import feed
+
+    class Page:
+        status_code = 200
+        url = "https://careers.mastercard.com/us/en/job/R-291974/Director-Finance-Business-Partner"
+        text = ("<script>var m='This job is no longer available';</script>"
+                "<h1>Director, Finance Business Partner</h1><button>Apply</button>")
+    role = {"title": "Director, Finance Business Partner", "company": "Mastercard", "url": Page.url}
+    with mock.patch.object(feed.requests, "get", return_value=Page()):
+        feed.check_link(role)
+    assert role["link_status"] == "live" and feed.on_company_system(role), role
+
+    class Blocked(Page):
+        status_code = 429
+    r2 = {"title": "VP FP&A", "company": "Shake Shack", "url": "https://example.com/x"}
+    with mock.patch.object(feed.requests, "get", return_value=Blocked()):
+        feed._check_page(r2)
+    assert r2["link_status"] == "unreachable", r2
+
+    r3 = {"title": "Director FP&A", "company": "Mastercard",
+          "url": "https://jobs.strategicfinancecareers.com/jobs/x"}
+    assert feed.is_aggregator(r3["url"]) and not feed.on_company_system(r3)
+
+    class Missing:
+        status_code = 404
+        def json(self): return {}
+    r4 = {"title": "SVP Finance Transformation", "company": "Mastercard", "url": "x"}
+    with mock.patch.object(feed.requests, "get", return_value=Missing()), \
+         mock.patch.object(feed, "workday_search", return_value=False):
+        assert feed.workday_detail(r4, "mastercard", "1", "CorporateCareers", "job/SVP_R-1")
+    assert r4["link_wrong"] and r4["link_status"] == "unreachable", r4
+    print("monish regressions ok")
+
+
 if __name__ == "__main__":
     test_theirstack()
     test_claude_and_verification()
+    test_monish_regressions()
