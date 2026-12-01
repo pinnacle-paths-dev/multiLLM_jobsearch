@@ -1,7 +1,8 @@
-out/
-__pycache__/
-*.pyc
-config/*.json
 !config/example_client.json
-.env
+*.pyc
 *sa*.json
+.env
+__pycache__/
+cache/
+config/*.json
+out/

@@ -756,7 +756,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
     c = payload["counts"]
     subject = f"[Role Feed] {spec['client_id']} {dt.date.today().isoformat()}"
     rows = "".join(
-        f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
+        f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}<br><span style='color:#888;font-size:11px'>{escape_(r.get('industry', ''))}</span></td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link fixed via TheirStack' if r.get('model_url') else ''}</td></tr>"
@@ -800,14 +800,31 @@ def relevance_screen(spec: dict, roles: list[dict]) -> str | None:
     """One cheap Claude call that marks each lead relevant or off-target for the
     client (sector, function, level). Off-target leads stay in the feed, sorted to
     the bottom with a reason. Returns an error string, or None."""
-    if not roles or not os.environ.get("ANTHROPIC_API_KEY"):
+    if not roles:
         return None
+    allowed = set(spec.get("allowed_industries") or [])
+    if allowed:
+        # Sector is a lookup, not a judgment: tag each company with a standard
+        # industry and apply the client's list. Unknown companies pass to the
+        # function/level screen below.
+        import sectors
+        tags = sectors.tag_companies([r.get("company", "") for r in roles], SCREEN_MODEL)
+        for r in roles:
+            tag, src = tags.get(r.get("company", ""), ("unknown", "unknown"))
+            r["industry"], r["industry_source"] = tag, src
+            if tag != "unknown" and tag not in allowed:
+                r["relevant"] = False
+                r["relevance_note"] = f"sector: {tag}"
+    todo = [r for r in roles if r.get("relevant") is not False]
+    if not todo or not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    sector_line = ("Sector has already been checked; judge ONLY function and level." if allowed
+                   else "Judge sector, function and level.")
     leads = "\n".join(f"{i}. {r.get('company','')} | {r.get('title','')} | {r.get('location','')}"
-                      for i, r in enumerate(roles))
-    prompt = f"""You screen job leads for an executive career coach. Judge each lead ONLY on
-whether the company's sector and the role's function and level fit this candidate.
-Be strict: a well-paid senior role in the wrong sector or the wrong function is off-target.
-Do not judge whether the job exists.
+                      for i, r in enumerate(todo))
+    prompt = f"""You screen job leads for an executive career coach. {sector_line}
+Be strict: a well-paid senior role in the wrong function (e.g. sales, engineering, legal,
+compliance when not targeted) or the wrong level is off-target. Do not judge whether the job exists.
 
 CANDIDATE: {spec['candidate_summary']}
 TARGET FUNCTIONS: {', '.join(spec['target_functions'])}
@@ -840,9 +857,9 @@ Reply with only a JSON array, one item per lead:
             i = int(v.get("i"))
         except (TypeError, ValueError):
             continue
-        if 0 <= i < len(roles):
-            roles[i]["relevant"] = bool(v.get("relevant"))
-            roles[i]["relevance_note"] = str(v.get("reason", ""))[:120]
+        if 0 <= i < len(todo):
+            todo[i]["relevant"] = bool(v.get("relevant"))
+            todo[i]["relevance_note"] = str(v.get("reason", ""))[:120]
     return None
 
 

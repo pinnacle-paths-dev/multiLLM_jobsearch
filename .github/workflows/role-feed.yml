@@ -43,6 +43,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
         if: steps.guard.outputs.skip != '1'
+      - name: Restore company sector tags
+        if: steps.guard.outputs.skip != '1'
+        uses: actions/cache@v4
+        with:
+          path: cache/company_industries.json
+          key: company-industries-${{ github.run_id }}
+          restore-keys: company-industries-
       - run: python tests/test_feed.py
         if: steps.guard.outputs.skip != '1'
       - name: Build and upload feeds

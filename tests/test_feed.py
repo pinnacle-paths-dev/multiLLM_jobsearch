@@ -103,6 +103,41 @@ def test_retry_and_screen():
     print("retry + screen ok")
 
 
+def test_sector_tags():
+    import os, tempfile
+    from unittest import mock
+    import feed, sectors
+    sectors.CACHE_PATH = os.path.join(tempfile.mkdtemp(), "c.json")
+    sectors._sec_names = {"cisco systems": 858877}
+    assert sectors.sic_to_tag(6282) == "Investment Management"
+    assert sectors.sic_to_tag(3576) == "Computer Hardware Manufacturing"
+
+    class R:
+        def __init__(self, d): self._d = d
+        def json(self): return self._d
+    with mock.patch.object(sectors.requests, "get", return_value=R({"sic": "3576"})), \
+         mock.patch.object(sectors, "haiku_tags", return_value={"Deepgram": "Software Development"}):
+        tags = sectors.tag_companies(["BlackRock", "Cisco Systems", "Deepgram", "Nobody LLC"], "m")
+    assert tags["BlackRock"] == ("Investment Management", "override")
+    assert tags["Cisco Systems"] == ("Computer Hardware Manufacturing", "sec")
+    assert tags["Deepgram"] == ("Software Development", "claude")
+    assert tags["Nobody LLC"][0] == "unknown"
+    assert sectors.load_cache()["deepgram"] == "Software Development"
+
+    spec = {"allowed_industries": ["Investment Management", "Financial Software & Data"],
+            "candidate_summary": "x", "target_functions": ["a"], "target_seniority": ["b"],
+            "target_industries": ["c"], "geography": "d", "exclusions": ["e"]}
+    roles = [{"company": "BlackRock", "title": "Director, Aladdin"},
+             {"company": "Cisco Systems", "title": "Leader, Enterprise"}]
+    with mock.patch.object(sectors, "tag_companies", return_value={
+            "BlackRock": ("Investment Management", "override"),
+            "Cisco Systems": ("Computer Hardware Manufacturing", "sec")}):
+        feed.relevance_screen(spec, roles)   # no API key: sector rule only
+    assert roles[1]["relevant"] is False and "sector" in roles[1]["relevance_note"]
+    assert roles[0].get("relevant") is not False
+    print("sector tags ok")
+
+
 if __name__ == "__main__":
     test_pipeline()
 
@@ -491,4 +526,5 @@ if __name__ == "__main__":
     test_claude_and_verification()
     test_monish_regressions()
     test_retry_and_screen()
+    test_sector_tags()
 
