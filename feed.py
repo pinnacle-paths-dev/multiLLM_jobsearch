@@ -38,6 +38,9 @@ import requests
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash"
 GROK_MODEL = os.environ.get("GROK_MODEL") or "grok-4.7"
 MUSE_MODEL = os.environ.get("MUSE_MODEL") or "muse-spark-1.3"
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL") or "claude-sonnet-5-5"
+CLAUDE_SEARCH_TOOL = os.environ.get("CLAUDE_SEARCH_TOOL") or "web_search_20250305"
+CLAUDE_MAX_SEARCHES = int(os.environ.get("CLAUDE_MAX_SEARCHES") or 10)
 # Web-search calls can take several minutes; one generous attempt beats two short ones.
 TIMEOUT = 420
 UA = {"User-Agent": "Mozilla/5.0 (PinnaclePathsRoleFeed/1.0)"}
@@ -108,7 +111,7 @@ def call_gemini(prompt: str) -> str:
         json={
             "contents": [{"parts": [{"text": prompt}]}],
             "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 1.0},
+            "generationConfig": {"temperature": 0.2},
         },
         timeout=TIMEOUT,
     )
@@ -133,7 +136,30 @@ def call_grok(prompt: str) -> str:
     return responses_text(r.json())
 
 
+def call_claude(prompt: str) -> str:
+    """Claude via the Anthropic API with its web search tool (billed per use).
+    Searches are capped so one run can't run up the bill."""
+    r = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                 "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        json={
+            "model": CLAUDE_MODEL,
+            "max_tokens": 8000,
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [{"type": CLAUDE_SEARCH_TOOL, "name": "web_search",
+                       "max_uses": CLAUDE_MAX_SEARCHES}],
+        },
+        timeout=TIMEOUT,
+    )
+    if r.status_code >= 400:
+        raise RuntimeError(f"Anthropic API HTTP {r.status_code}: {r.text[:200]}")
+    return "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+
+
 MODELS = {"gemini": call_gemini}
+if os.environ.get("ANTHROPIC_API_KEY"):
+    MODELS["claude"] = call_claude
 # Grok was switched off on 2026-11-30 (about $25 a run). It comes back only if
 # ENABLE_GROK=1 is set and XAI_API_KEY is present.
 if os.environ.get("ENABLE_GROK") == "1" and os.environ.get("XAI_API_KEY"):
@@ -186,7 +212,8 @@ if os.environ.get("ENABLE_MUSE") == "1" and os.environ.get("MUSE_API_KEY"):
     MODELS["muse"] = call_muse
 
 
-SECRET_ENV = ("GEMINI_API_KEY", "XAI_API_KEY", "MUSE_API_KEY", "RESEND_API_KEY")
+SECRET_ENV = ("GEMINI_API_KEY", "XAI_API_KEY", "MUSE_API_KEY", "RESEND_API_KEY",
+              "ANTHROPIC_API_KEY", "THEIRSTACK_API_KEY")
 
 
 def redact(text: str) -> str:
@@ -514,6 +541,73 @@ def workday_search(role: dict, tenant: str, n: str, site: str) -> bool:
     return found
 
 
+LEVER_JOB = re.compile(r"jobs\.lever\.co/([A-Za-z0-9_.-]+)/([0-9a-f-]{36})")
+ASHBY_JOB = re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_.%-]+)/([0-9a-f-]{36})")
+
+
+def check_lever(role: dict, slug: str, job_id: str) -> bool:
+    try:
+        r = requests.get(f"https://api.lever.co/v0/postings/{slug}/{job_id}", timeout=20)
+    except requests.RequestException:
+        return False
+    if r.status_code == 200:
+        role.update(link_status="live", ats_confirmed=True, ats_source="lever",
+                    ats_checked_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    final_url=r.json().get("hostedUrl") or role["url"], link_note="")
+        return True
+    if r.status_code == 404:
+        role.update(link_status="closed", link_note="Lever: posting not found")
+        return True
+    return False
+
+
+def check_ashby(role: dict, slug: str, job_id: str) -> bool:
+    try:
+        r = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=20)
+    except requests.RequestException:
+        return False
+    if r.status_code != 200:
+        return False
+    jobs = r.json().get("jobs", [])
+    hit = next((j for j in jobs if j.get("id") == job_id), None)
+    if hit:
+        role.update(link_status="live", ats_confirmed=True, ats_source="ashby",
+                    ats_checked_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    final_url=hit.get("jobUrl") or role["url"], link_note="")
+    else:
+        role.update(link_status="closed", link_note="Ashby: not on the company's job board")
+    return True
+
+
+THEIRSTACK_LOOKUPS = int(os.environ.get("THEIRSTACK_LOOKUPS") or 10)
+
+
+def theirstack_lookup(role: dict) -> bool:
+    """Finds the real posting by company + title in TheirStack's index.
+    Costs 1 credit only when it finds a match."""
+    if not os.environ.get("THEIRSTACK_API_KEY") or not role.get("company") or not role.get("title"):
+        return False
+    body = {"company_name_partial_match_or": [role["company"]], "job_title_or": [role["title"]],
+            "posted_at_max_age_days": 60, "job_country_code_or": ["US"], "limit": 1, "page": 0}
+    try:
+        r = requests.post(THEIRSTACK_URL, json=body, timeout=60, headers=_ts_headers())
+        r.raise_for_status()
+        data = r.json().get("data", [])
+    except Exception:  # noqa: BLE001
+        return False
+    if not data:
+        return False
+    j = data[0]
+    url = j.get("final_url") or j.get("url")
+    if not url:
+        return False
+    role["model_url"] = role["url"]
+    role["url"], role["url_norm"] = url, normalize_url(url)
+    role["verified_via"] = "theirstack"
+    role["theirstack_closed"] = bool(j.get("is_closed") or j.get("date_closed"))
+    return True
+
+
 def check_link(role: dict) -> None:
     """Fills link_status: live | closed | dead | unreachable (incl. wrong links)."""
     role["is_aggregator_url"] = is_aggregator(role["url"])
@@ -524,6 +618,12 @@ def check_link(role: dict) -> None:
         return
     w = WORKDAY_JOB.search(role["url"])
     if w and workday_detail(role, *w.groups()):
+        return
+    lv = LEVER_JOB.search(role["url"])
+    if lv and check_lever(role, *lv.groups()):
+        return
+    ab = ASHBY_JOB.search(role["url"])
+    if ab and check_ashby(role, *ab.groups()):
         return
     _check_page(role)
     # Bad or aggregator link at a firm whose Workday site we know: look it up by title.
@@ -580,7 +680,7 @@ def _title_cell(r: dict) -> str:
     """Title as a clickable link for every live or ATS-confirmed role."""
     from html import escape
     t = escape(r.get("title", ""))
-    live = r.get("ats_confirmed") or (r.get("link_status") == "live" and not r.get("link_wrong"))
+    live = r.get("verified") or r.get("ats_confirmed") or (r.get("link_status") == "live" and not r.get("link_wrong"))
     url = r.get("final_url") or r.get("url")
     return f"<a href='{escape(url, quote=True)}' style='color:#0F1F2E'>{t}</a>" if live and url else t
 
@@ -595,17 +695,17 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · model only' if r.get('index_confirmed') is False else ''}</td></tr>"
-        for r in payload["roles"][:25]
+        f"<td style='font-family:Arial;padding:2px 8px'>{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link fixed via TheirStack' if r.get('model_url') else ''}</td></tr>"
+        for r in payload["roles"][:40]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"
                    for k, v in payload["model_errors"].items())
     html = (
         f"<p style='font-family:Arial'>Automated multi-LLM role feed for <b>{spec['client_name']}</b>. "
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
-        f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Grok "
-        f"{c['raw_per_model'].get('grok', 'off')} · Muse {c['raw_per_model'].get('muse', 'off')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
-        f"found by both {c['multi_model']}</p>{errs}"
+        f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Claude "
+        f"{c['raw_per_model'].get('claude', 'off')} · TheirStack {c['raw_per_model'].get('theirstack', 'off')} · after dedupe {c['after_dedupe']} · "
+        f"<b>verified {c['verified']}</b> · live {c['live']} · found by 2+ sources {c['multi_model']} · TheirStack lookups {c.get('theirstack_lookups', 0)}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
     r = requests.post(
@@ -677,13 +777,32 @@ def run_client(spec: dict) -> dict:
                 r["index_note"] = "model lead not among this run's TheirStack results (a small sample) - this alone does not mean the link is wrong"
     for r in roles:
         check_link(r)
+    # Second chance: a lead with a bad, dead or aggregator link is looked up in
+    # TheirStack by company + title, and its real link is checked again.
+    lookups = 0
+    for r in roles:
+        if lookups >= THEIRSTACK_LOOKUPS or r.get("ats_confirmed"):
+            continue
+        if r["link_status"] == "live" and not r["is_aggregator_url"] and not r.get("link_wrong"):
+            continue
+        if "theirstack" in r["source_models"]:
+            continue
+        lookups += 1
+        if theirstack_lookup(r):
+            check_link(r)
+            r["verified_via"] = "theirstack"
+    for r in roles:
+        r["verified"] = bool(r.get("ats_confirmed") or (
+            r["link_status"] == "live" and not r.get("link_wrong") and not r["is_aggregator_url"]
+            and "title not found" not in r.get("link_note", "")))
+        r.setdefault("verified_via", r.get("ats_source") or ("page" if r["verified"] else ""))
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}
-    roles.sort(key=lambda r: (status_rank[r["link_status"]], -r["consensus_count"],
+    roles.sort(key=lambda r: (not r["verified"], status_rank[r["link_status"]], -r["consensus_count"],
                               r["is_aggregator_url"]))
     return {
         "client_id": spec["client_id"],
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "models": {"gemini": GEMINI_MODEL, **({"grok": GROK_MODEL} if "grok" in MODELS else {}),
+        "models": {"gemini": GEMINI_MODEL, **({"claude": CLAUDE_MODEL} if "claude" in MODELS else {}), **({"grok": GROK_MODEL} if "grok" in MODELS else {}),
                    **({"muse": MUSE_MODEL} if "muse" in MODELS else {})},
         "model_errors": errors,
         "counts": {
@@ -692,8 +811,10 @@ def run_client(spec: dict) -> dict:
             "live": sum(r["link_status"] == "live" for r in roles),
             "multi_model": sum(r["consensus_count"] > 1 for r in roles),
             "index_confirmed": sum(bool(r.get("index_confirmed")) for r in roles),
+            "verified": sum(r["verified"] for r in roles),
+            "theirstack_lookups": lookups,
         },
-        "note": "Discovery only. Links here are NOT verified on the company site; the Claude run must verify each before it reaches any email.",
+        "note": "verified=true means the posting was confirmed open on the company's own hiring system or page (or via TheirStack's real link, then checked). The Claude run still opens each before it reaches any email.",
         "roles": roles,
     }
 

@@ -198,5 +198,40 @@ def test_theirstack():
     print("theirstack ok")
 
 
+def test_claude_and_verification():
+    import os
+    from unittest import mock
+    import feed
+
+    class Resp:
+        def __init__(self, status, data=None, text=""):
+            self.status_code, self._d, self.text, self.url = status, data or {}, text, ""
+        def json(self): return self._d
+        def raise_for_status(self):
+            if self.status_code >= 400: raise RuntimeError(self.status_code)
+
+    os.environ["ANTHROPIC_API_KEY"] = "test"
+    reply = {"content": [{"type": "server_tool_use"}, {"type": "text", "text": '[{"title": "Director, AI Strategy",'},
+                         {"type": "text", "text": ' "company": "Acme", "url": "https://jobs.lever.co/acme/11111111-2222-3333-4444-555555555555"}]'}]}
+    with mock.patch.object(feed.requests, "post", return_value=Resp(200, reply)):
+        roles = feed.extract_json_array(feed.call_claude("p"))
+    assert roles[0]["company"] == "Acme", roles
+
+    role = {"title": "Director, AI Strategy", "company": "Acme", "url": roles[0]["url"]}
+    with mock.patch.object(feed.requests, "get", return_value=Resp(200, {"hostedUrl": "https://jobs.lever.co/acme/x"})):
+        feed.check_link(role)
+    assert role["ats_confirmed"] and role["ats_source"] == "lever", role
+
+    os.environ["THEIRSTACK_API_KEY"] = "test"
+    bad = {"title": "Head of AI", "company": "Beta", "url": "https://made.up/job/1", "url_norm": ""}
+    found = {"data": [{"final_url": "https://boards.greenhouse.io/beta/jobs/42", "url": "x"}]}
+    with mock.patch.object(feed.requests, "post", return_value=Resp(200, found)):
+        assert feed.theirstack_lookup(bad)
+    assert bad["url"].endswith("/42") and bad["model_url"] == "https://made.up/job/1"
+    del os.environ["ANTHROPIC_API_KEY"], os.environ["THEIRSTACK_API_KEY"]
+    print("claude + verification ok")
+
+
 if __name__ == "__main__":
     test_theirstack()
+    test_claude_and_verification()
