@@ -57,7 +57,7 @@ OVERRIDES = {
     "ridgeline": "Financial Software & Data", "enfusion": "Financial Software & Data",
     "allvue": "Financial Software & Data", "icapital": "Financial Software & Data",
     "addepar": "Financial Software & Data", "charles river development": "Financial Software & Data",
-    "blackrock": "Investment Management", "state street": "Financial Services",
+    "blackrock": "Investment Management", "state street": "Banking",
     "bny": "Banking", "bny mellon": "Banking", "northern trust": "Banking",
     "dtcc": "Capital Markets", "nasdaq": "Capital Markets", "cboe": "Capital Markets",
     "cboe global markets": "Capital Markets", "ice": "Capital Markets",
