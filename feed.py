@@ -180,7 +180,9 @@ def responses_text(data: dict) -> str:
     return "\n".join(texts)
 
 
-if os.environ.get("MUSE_API_KEY"):
+# Muse was switched off on 2026-12-01 (every model name returned "not found").
+# It comes back only if ENABLE_MUSE=1 is set and MUSE_API_KEY is present.
+if os.environ.get("ENABLE_MUSE") == "1" and os.environ.get("MUSE_API_KEY"):
     MODELS["muse"] = call_muse
 
 
@@ -602,7 +604,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<p style='font-family:Arial'>Automated multi-LLM role feed for <b>{spec['client_name']}</b>. "
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Grok "
-        f"{c['raw_per_model'].get('grok', 'off')} · Muse {c['raw_per_model'].get('muse', '-')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
+        f"{c['raw_per_model'].get('grok', 'off')} · Muse {c['raw_per_model'].get('muse', 'off')} · TheirStack {c['raw_per_model'].get('theirstack', '-')} · also in TheirStack {c.get('index_confirmed', '-')} · after dedupe {c['after_dedupe']} · live {c['live']} · "
         f"found by both {c['multi_model']}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
