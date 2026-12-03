@@ -138,6 +138,37 @@ def test_sector_tags():
     print("sector tags ok")
 
 
+def test_link_repairs():
+    """Real cases from 2026-12-03 that Nirbhay found by hand."""
+    from unittest import mock
+    import feed
+    feed.RETRY_DELAYS = (0,)
+
+    class R:
+        def __init__(self, code, data=None, text="", url=""):
+            self.status_code, self._d, self.text, self.url, self.headers = code, data or {}, text, url, {}
+        def json(self): return self._d
+
+    board = {"jobs": [{"title": "Senior Director, Corporate FP&A", "id": 6234231004,
+                       "absolute_url": "https://job-boards.greenhouse.io/grafanalabs/jobs/6234231004"},
+                      {"title": "Staff Engineer", "id": 1, "absolute_url": "x"}]}
+    def gh(url, **kw):
+        return R(200, board) if url.endswith("/jobs") else R(404)
+    role = {"title": "Senior Director, Corporate FP&A", "company": "Grafana Labs",
+            "url": "https://job-boards.greenhouse.io/grafanalabs/jobs/6251116004"}
+    with mock.patch.object(feed.requests, "get", side_effect=gh):
+        feed.check_link(role)
+    assert role["url"].endswith("6234231004") and role["ats_confirmed"] and not role["link_wrong"], role
+    assert role["model_url"].endswith("6251116004")
+
+    saks = {"title": "VP, Corporate Finance & FP&A", "company": "Saks Global",
+            "url": "https://careers.exemplarluxurygroup.com/us/en/job/R-108705/VP-Corporate-Finance-FP-A",
+            "link_status": "live", "is_aggregator_url": False}
+    assert feed.on_company_system(saks)
+    assert not feed.on_company_system({"company": "X", "url": "https://www.indeed.com/q-x"})
+    print("link repairs ok")
+
+
 if __name__ == "__main__":
     test_pipeline()
 
@@ -527,4 +558,5 @@ if __name__ == "__main__":
     test_monish_regressions()
     test_retry_and_screen()
     test_sector_tags()
+    test_link_repairs()
 

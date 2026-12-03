@@ -462,6 +462,7 @@ def check_greenhouse(role: dict, slug: str, job_id: str) -> bool:
         return False
     if r.status_code == 404:
         wrong_link(role, f"Greenhouse has no job {job_id} on board '{slug}'")
+        greenhouse_board_match(role, slug)
         return True
     if r.status_code != 200:
         return False
@@ -481,6 +482,56 @@ def check_greenhouse(role: dict, slug: str, job_id: str) -> bool:
     else:
         role["link_note"] = "confirmed on Greenhouse board API"
     return True
+
+
+def best_title_match(title: str, candidates: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """(title, url) with the closest title, if close enough to be the same role."""
+    key = title_tokens(title)
+    best, score = None, 0.0
+    for t, u in candidates:
+        got = title_tokens(t)
+        if key and got:
+            sc = len(key & got) / len(key | got)
+            if sc > score:
+                best, score = (t, u), sc
+    return best if score >= 0.6 else None
+
+
+def _repaired(role: dict, title: str, url: str, source: str) -> None:
+    role.setdefault("model_url", role["url"])
+    role.update(url=url, url_norm=normalize_url(url), final_url=url, link_status="live",
+                link_wrong=False, ats_confirmed=True, ats_source=source, ats_title=title,
+                ats_checked_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"),
+                link_note=f"model's job link was wrong; found '{title}' on the company's {source} board",
+                verified_via="board_title_match")
+
+
+def greenhouse_board_match(role: dict, slug: str) -> bool:
+    """The model often gets the board right but invents the job number: list the
+    board's open jobs and find the same title."""
+    try:
+        r = http("GET", f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", headers=UA, timeout=25)
+        jobs = r.json().get("jobs", []) if r.status_code == 200 else []
+    except Exception:  # noqa: BLE001
+        return False
+    hit = best_title_match(role["title"], [(j.get("title", ""), j.get("absolute_url", "")) for j in jobs])
+    if hit:
+        _repaired(role, hit[0], hit[1], "Greenhouse")
+        return True
+    return False
+
+
+def lever_board_match(role: dict, slug: str) -> bool:
+    try:
+        r = http("GET", f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=25)
+        jobs = r.json() if r.status_code == 200 else []
+    except Exception:  # noqa: BLE001
+        return False
+    hit = best_title_match(role["title"], [(j.get("text", ""), j.get("hostedUrl", "")) for j in jobs])
+    if hit:
+        _repaired(role, hit[0], hit[1], "Lever")
+        return True
+    return False
 
 
 # ---------------------------------------------------------------- Workday
@@ -586,6 +637,7 @@ def check_lever(role: dict, slug: str, job_id: str) -> bool:
         return True
     if r.status_code == 404:
         role.update(link_status="closed", link_note="Lever: posting not found")
+        lever_board_match(role, slug)
         return True
     return False
 
@@ -599,6 +651,11 @@ def check_ashby(role: dict, slug: str, job_id: str) -> bool:
         return False
     jobs = r.json().get("jobs", [])
     hit = next((j for j in jobs if j.get("id") == job_id), None)
+    if not hit:
+        m = best_title_match(role["title"], [(j.get("title", ""), j.get("jobUrl", "")) for j in jobs])
+        if m:
+            _repaired(role, m[0], m[1], "Ashby")
+            return True
     if hit:
         role.update(link_status="live", ats_confirmed=True, ats_source="ashby",
                     ats_checked_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -725,6 +782,10 @@ def on_company_system(role: dict) -> bool:
     host = urlsplit(role.get("final_url") or role["url"]).netloc.lower()
     if any(h in host for h in ATS_HOSTS):
         return True
+    # A company's own careers subdomain, even under a parent or brand name
+    # (e.g. careers.exemplarluxurygroup.com for Saks Global).
+    if (host.startswith("careers.") or host.startswith("jobs.")) and not is_aggregator("https://" + host):
+        return True
     words = [w for w in company_key(role.get("company", "")).split() if len(w) >= 3]
     return bool(words) and words[0].replace("&", "") in host.replace("-", "")
 
@@ -759,7 +820,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}<br><span style='color:#888;font-size:11px'>{escape_(r.get('industry', ''))}</span></td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link fixed via TheirStack' if r.get('model_url') else ''}</td></tr>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link repaired' if r.get('model_url') else ''}</td></tr>"
         for r in payload["roles"][:40]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"
@@ -769,7 +830,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"Discovery leads only; the Claude run verifies each before anything reaches the client.</p>"
         f"<p style='font-family:Arial'>Gemini {c['raw_per_model'].get('gemini', 0)} · Claude "
         f"{c['raw_per_model'].get('claude', 'off')} · TheirStack {c['raw_per_model'].get('theirstack', 'off')} · after dedupe {c['after_dedupe']} · "
-        f"<b>verified and on-target {c.get('verified_and_relevant', c['verified'])}</b> · verified {c['verified']} · off-target {c.get('off_target', 0)} · live {c['live']} · found by 2+ sources {c['multi_model']} · TheirStack lookups {c.get('theirstack_lookups', 0)}</p>{errs}"
+        f"<b>verified and on-target {c.get('verified_and_relevant', c['verified'])}</b> · verified {c['verified']} · off-target {c.get('off_target', 0)} · live {c['live']} · found by 2+ sources {c['multi_model']} · links repaired {c.get('repaired_on_board', 0) + c.get('repaired_by_search', 0)}</p>{errs}"
         f"<table style='border-collapse:collapse;font-size:12px'>{rows}</table>"
     )
     r = requests.post(
@@ -863,6 +924,55 @@ Reply with only a JSON array, one item per lead:
     return None
 
 
+RESOLVE_MAX = int(os.environ.get("RESOLVE_MAX") or 8)
+RESOLVE_MODEL = os.environ.get("RESOLVE_MODEL") or "claude-haiku-5-5"
+
+
+def resolve_link(role: dict) -> bool:
+    """Asks Claude (with up to 3 web searches) for the posting on the company's own
+    careers site, then checks that link. For on-target leads whose link failed."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return False
+    prompt = (f"Find the CURRENT job posting for \"{role['title']}\" at {role['company']}"
+              f"{' (' + role['location'] + ')' if role.get('location') else ''} on the company's OWN careers "
+              "site or hiring system (Workday, Greenhouse, Lever, Ashby, iCIMS, Oracle, Phenom, etc.). "
+              "Not LinkedIn, Indeed or any job board. The company may post under a parent or "
+              "brand name. Reply with only the URL, or NONE if you cannot find it.")
+    try:
+        r = requests.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                     "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            json={"model": RESOLVE_MODEL, "max_tokens": 1000,
+                  "messages": [{"role": "user", "content": prompt}],
+                  "tools": [{"type": CLAUDE_SEARCH_TOOL, "name": "web_search", "max_uses": 3}]},
+            timeout=120)
+        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+    except Exception:  # noqa: BLE001
+        return False
+    m = re.search(r"https?://[^\s)\]>\"']+", text)
+    if not m or is_aggregator(m.group(0)):
+        return False
+    old_url = role["url"]
+    trial = dict(role, url=m.group(0).rstrip(".,"), final_url="", link_note="")
+    check_link(trial)
+    trial["verified"] = is_verified(trial)
+    if not trial["verified"]:
+        return False
+    trial.setdefault("model_url", old_url)
+    trial["url_norm"] = normalize_url(trial["url"])
+    trial["verified_via"] = trial.get("verified_via") or "claude_resolve"
+    role.clear()
+    role.update(trial)
+    return True
+
+
+def is_verified(r: dict) -> bool:
+    return bool(r.get("ats_confirmed") or (
+        r["link_status"] == "live" and not r.get("link_wrong") and not r["is_aggregator_url"]
+        and on_company_system(r) and "title not found" not in r.get("link_note", "")))
+
+
 def run_client(spec: dict) -> dict:
     prompt = build_prompt(spec)
     results, errors = {}, {}
@@ -929,13 +1039,18 @@ def run_client(spec: dict) -> dict:
             check_link(r)
             r["verified_via"] = "theirstack"
     for r in roles:
-        r["verified"] = bool(r.get("ats_confirmed") or (
-            r["link_status"] == "live" and not r.get("link_wrong") and not r["is_aggregator_url"]
-            and on_company_system(r) and "title not found" not in r.get("link_note", "")))
+        r["verified"] = is_verified(r)
         r.setdefault("verified_via", r.get("ats_source") or ("page" if r["verified"] else ""))
     screen_err = relevance_screen(spec, roles)
     if screen_err:
         errors["relevance_screen"] = screen_err
+    # Last repair: on-target leads that still aren't verified get one quick web
+    # search for the posting on the company's own site.
+    resolved = 0
+    for r in [x for x in roles if not x["verified"] and x.get("relevant") is not False
+              and x["link_status"] != "closed"][:RESOLVE_MAX]:
+        if resolve_link(r):
+            resolved += 1
     status_rank = {"live": 0, "unreachable": 1, "closed": 2, "dead": 3}
     roles.sort(key=lambda r: (r.get("relevant") is False, not r["verified"], status_rank[r["link_status"]], -r["consensus_count"],
                               r["is_aggregator_url"]))
@@ -955,6 +1070,8 @@ def run_client(spec: dict) -> dict:
             "off_target": sum(r.get("relevant") is False for r in roles),
             "verified_and_relevant": sum(r["verified"] and r.get("relevant") is not False for r in roles),
             "theirstack_lookups": lookups,
+            "repaired_by_search": resolved,
+            "repaired_on_board": sum(r.get("verified_via") == "board_title_match" for r in roles),
         },
         "note": "verified=true means the posting was confirmed open on the company's own hiring system or page (or via TheirStack's real link, then checked). The Claude run still opens each before it reaches any email.",
         "roles": roles,
