@@ -99,7 +99,9 @@ RULES
   (Greenhouse, Lever, Ashby, Workday, SmartRecruiters).
 - Copy every URL EXACTLY as it appears in your search results. Never build,
   guess, shorten or complete a URL or a job ID yourself. If you only found the
-  role on an aggregator, give that aggregator URL; it will be checked.
+  role on an aggregator, give that aggregator's URL for THAT posting; it will be checked.
+- Never give a search-results page (e.g. indeed.com/q-..., /jobs?q=...). Only list a
+  role if you saw its own posting page; if you can't link to the posting, leave it out.
 - posted_date must come from the posting or search result itself; otherwise
   write "unknown". Never estimate it.
 - Return at most {spec['max_roles_per_model']} roles, best fit first.
@@ -711,11 +713,18 @@ def ats_check(role: dict, url: str) -> bool:
     return False
 
 
+SEARCH_PAGE = re.compile(r"/q-|[?&](q|keywords?|query|search)=|/jobs/?$|/search\b", re.I)
+
+
 def check_link(role: dict) -> None:
     """Fills link_status: live | closed | dead | unreachable (incl. wrong links)."""
     role["is_aggregator_url"] = is_aggregator(role["url"])
     role["link_wrong"] = False
     role.setdefault("ats_confirmed", False)
+    if role["is_aggregator_url"] and SEARCH_PAGE.search(role["url"]):
+        # A search-results page is not a posting: the model may not have seen one.
+        wrong_link(role, "link is a job-board search page, not a posting (role unconfirmed)")
+        return
     if ats_check(role, role["url"]):
         return
     _check_page(role)
@@ -774,10 +783,16 @@ def _check_page(role: dict) -> None:
     body = re.sub(r"(?is)<(script|style|noscript|template)[^>]*>.*?</\1>", " ", r.text[:600_000])
     body = re.sub(r"(?s)<[^>]+>", " ", body).lower()
     hit = next((s for s in CLOSED_SIGNALS if s in body), None)
-    if hit:
-        role["link_status"], role["link_note"] = "closed", f"page says '{hit}'"
-        return
     key = [w for w in title_tokens(role["title"]) if len(w) > 3]
+    if hit:
+        # Some career sites (e.g. Mastercard's) ship a hidden "no longer available"
+        # message on open postings. If the title and an Apply button are visible
+        # too, don't drop the role; flag it for a human or the Claude run.
+        if key and sum(w in body for w in key) >= max(1, len(key) // 2) and "apply" in body:
+            role["link_status"], role["link_note"] = "live", f"page also says '{hit}' - check it is still open"
+        else:
+            role["link_status"], role["link_note"] = "closed", f"page says '{hit}'"
+        return
     if key and not any(w in body for w in key):
         # JS-rendered ATS pages often hide the title; don't drop, just flag.
         role["link_status"], role["link_note"] = "live", "title not found in raw HTML (JS page?) — Claude to verify"
@@ -933,7 +948,7 @@ Reply with only a JSON array, one item per lead:
 
 
 RESOLVE_MAX = int(os.environ.get("RESOLVE_MAX") or 8)
-RESOLVE_MODEL = os.environ.get("RESOLVE_MODEL") or "claude-haiku-5-5"
+RESOLVE_MODEL = os.environ.get("RESOLVE_MODEL") or "claude-sonnet-5-5"
 
 
 def resolve_link(role: dict) -> bool:
@@ -944,8 +959,10 @@ def resolve_link(role: dict) -> bool:
     prompt = (f"Find the CURRENT job posting for \"{role['title']}\" at {role['company']}"
               f"{' (' + role['location'] + ')' if role.get('location') else ''} on the company's OWN careers "
               "site or hiring system (Workday, Greenhouse, Lever, Ashby, iCIMS, Oracle, Phenom, etc.). "
-              "Not LinkedIn, Indeed or any job board. The company may post under a parent or "
-              "brand name. Reply with only the URL, or NONE if you cannot find it.")
+              "Not LinkedIn, Indeed or any job board. The company may post under a parent, brand "
+              "or regional name (e.g. a subdomain for one office), and the exact title or level may "
+              "differ slightly; accept the closest current posting for the same job. "
+              "Reply with only the URL, or NONE if you cannot find it.")
     try:
         r = requests.post(
             "https://api.anthropic.com/v1/messages",

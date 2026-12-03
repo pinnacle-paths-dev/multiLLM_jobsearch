@@ -195,6 +195,27 @@ def test_pavan_cases():
     print("pavan cases ok")
 
 
+def test_search_pages_and_hidden_closed_text():
+    from unittest import mock
+    import feed
+    r = {"title": "Senior Director, FP&A", "company": "Rhone Apparel",
+         "url": "https://www.indeed.com/q-senior-director-l-stamford,-ct-jobs.html"}
+    feed.check_link(r)
+    assert r["link_wrong"], r
+
+    class P:
+        status_code, headers = 200, {}
+        url = "https://careers.mastercard.com/us/en/job/R-295140/Vice-President-Financial-Planning-Analysis"
+        text = ("<div class='hidden'>This job is no longer available</div>"
+                "<h1>Vice President, Financial Planning &amp; Analysis</h1><a>Apply now</a>")
+    m = {"title": "Vice President, Financial Planning & Analysis", "company": "Mastercard", "url": P.url,
+         "is_aggregator_url": False}
+    with mock.patch.object(feed.requests, "get", return_value=P()):
+        feed._check_page(m)
+    assert m["link_status"] == "live", m
+    print("search pages + hidden closed text ok")
+
+
 if __name__ == "__main__":
     test_pipeline()
 
@@ -586,4 +607,5 @@ if __name__ == "__main__":
     test_sector_tags()
     test_link_repairs()
     test_pavan_cases()
+    test_search_pages_and_hidden_closed_text()
 
