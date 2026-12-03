@@ -63,7 +63,7 @@ AGGREGATOR_HOSTS = (
     "wellfound.com", "simplyhired.com", "monster.com", "dice.com", "talent.com",
     "jooble", "adzuna", "efinancialcareers", "themuse.com", "lensa.com",
     "strategicfinancecareers", "technyc.org", "mediabistro", "hotjobs.vet",
-    "diversityjobs", "equest.com", "tealhq.com", "learn4good", "careerbuilder",
+    "diversityjobs", "equest.com", "tealhq.com", "learn4good", "zapply.jobs", "jobleads.com", "workopia.io", "resumebuilder.careers", "hirebase.org", "freehire.me", "careerbuilder",
 )
 # Hosts of companies' own hiring systems: a live page here counts as verified.
 ATS_HOSTS = ("myworkdayjobs.com", "myworkdaysite.com", "greenhouse.io", "lever.co",
@@ -719,6 +719,10 @@ def check_link(role: dict) -> None:
     if ats_check(role, role["url"]):
         return
     _check_page(role)
+    # A Workday page always loads (an empty app shell), so if Workday's own API
+    # didn't confirm the posting above, the page check proves nothing.
+    if WORKDAY_JOB.search(role["url"]) and role["link_status"] == "live":
+        role["link_status"], role["link_note"] = "unreachable", "Workday did not confirm the posting (may be closed)"
     # Model links often redirect (e.g. Gemini's search links) to a Workday or
     # Greenhouse page. A plain page check can't tell a real Workday posting from
     # the site's empty shell, so check the landing page with the system's API too.
@@ -750,9 +754,13 @@ def _check_page(role: dict) -> None:
         return
     # A job-specific address that lands on a page without its job ID is a silent
     # redirect to the board's home page, not a live posting.
-    ids = re.findall(r"\d{6,}", urlsplit(role["url"]).path)
-    if ids and not any(i in final for i in ids) and not role["is_aggregator_url"]:
-        wrong_link(role, "redirected away from the job's own page")
+    path = urlsplit(role["url"]).path
+    ids = re.findall(r"\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", path, re.I)
+    fpath = urlsplit(final).path.rstrip("/")
+    shrank = fpath and len(fpath) < len(path.rstrip("/")) and path.lower().startswith(fpath)
+    if (ids and not any(i.lower() in final for i in ids)) or shrank:
+        # e.g. zapply.jobs/jobs/<id> -> zapply.jobs/jobs/: the posting is gone.
+        wrong_link(role, "redirected away from the job's own page (posting likely removed)")
         return
     if r.status_code in (401, 403, 405, 429) or r.status_code >= 500:
         # The site blocked or rate-limited our checker; that says nothing about the job.
@@ -820,7 +828,7 @@ def send_via_resend(spec: dict, filename: str, payload: dict) -> str:
         f"<tr><td style='font-family:Arial;padding:2px 8px'>{r['company']}<br><span style='color:#888;font-size:11px'>{escape_(r.get('industry', ''))}</span></td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{_title_cell(r)}</td>"
         f"<td style='font-family:Arial;padding:2px 8px'>{'+'.join(r['source_models'])}</td>"
-        f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else r['link_status'])}{' · link repaired' if r.get('model_url') else ''}</td></tr>"
+        f"<td style='font-family:Arial;padding:2px 8px'>{('OFF-TARGET (' + escape_(r.get('relevance_note','')) + ') · ') if r.get('relevant') is False else ''}{'VERIFIED · ' if r.get('verified') else ''}{'wrong link' if r.get('link_wrong') else ('confirmed on company ATS' if r.get('ats_confirmed') else ('page loads, posting not confirmed' if r['link_status'] == 'live' and not r.get('verified') else r['link_status']))}{' · link repaired' if r.get('model_url') else ''}</td></tr>"
         for r in payload["roles"][:40]
     )
     errs = "".join(f"<p style='font-family:Arial;color:#b00'>{k} error: {v}</p>"

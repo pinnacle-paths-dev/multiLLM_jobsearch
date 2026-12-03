@@ -169,6 +169,32 @@ def test_link_repairs():
     print("link repairs ok")
 
 
+def test_pavan_cases():
+    """Cases Nirbhay found on 2026-12-03."""
+    from unittest import mock
+    import feed
+    feed.RETRY_DELAYS = (0,)
+
+    class R:
+        def __init__(self, code, text="", url=""):
+            self.status_code, self.text, self.url, self.headers = code, text, url, {}
+        def json(self): return {}
+    r = {"title": "Executive Director, Global Technology Strategy", "company": "JPMorgan Chase",
+         "url": "https://example-board.com/jobs/15cef3e2-2d8a-4c84-9e09-cef405f100fd/", "is_aggregator_url": False}
+    with mock.patch.object(feed.requests, "get", return_value=R(200, "Entry level jobs", "https://example-board.com/jobs/")):
+        feed._check_page(r)
+    assert r["link_wrong"], r
+
+    ms = {"title": "Chief of Staff for CIO", "company": "Morgan Stanley",
+          "url": "https://ms.wd5.myworkdayjobs.com/External/job/New-York/Chief-of-Staff_PT-JR046199"}
+    shell = R(200, "<html>Workday</html>", ms["url"])
+    with mock.patch.object(feed, "workday_detail", return_value=False), \
+         mock.patch.object(feed.requests, "get", return_value=shell):
+        feed.check_link(ms)
+    assert ms["link_status"] == "unreachable", ms
+    print("pavan cases ok")
+
+
 if __name__ == "__main__":
     test_pipeline()
 
@@ -559,4 +585,5 @@ if __name__ == "__main__":
     test_retry_and_screen()
     test_sector_tags()
     test_link_repairs()
+    test_pavan_cases()
 
