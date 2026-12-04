@@ -30,6 +30,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          dow=$(date -u +%u)
+          if [ "$dow" != "1" ] && [ "$dow" != "4" ]; then echo "GitHub fired this a day late (weekday $dow): skipping"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0; fi
           hour=$(date -u +%H)
           if [ "$hour" -ge 12 ]; then echo "late ($hour UTC): skipping"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0; fi
           since=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
